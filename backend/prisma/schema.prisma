@@ -1,0 +1,321 @@
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  PAST_DUE
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum CreditTransactionType {
+  PURCHASE
+  SUBSCRIPTION_GRANT
+  USAGE
+  REFUND
+  ADJUSTMENT
+  EXPIRY
+}
+
+enum ReservationStatus {
+  RESERVED
+  SETTLED
+  RELEASED
+  EXPIRED
+}
+
+enum MessageRole {
+  SYSTEM
+  USER
+  ASSISTANT
+  TOOL
+}
+
+enum UsageStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  UNKNOWN
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  passwordHash String?
+  name         String?
+  status       UserStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  sessions      Session[]
+  subscriptions Subscription[]
+  payments      Payment[]
+  wallet        Wallet?
+  conversations Conversation[]
+  usageRecords  UsageRecord[]
+  auditLogs     AuditLog[] @relation("ActorAuditLogs")
+
+  @@index([status])
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  tokenHash String   @unique
+  expiresAt DateTime @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Plan {
+  id             String  @id @default(uuid()) @db.Uuid
+  code           String  @unique
+  name           String
+  pricePaise     Int
+  includedCredits Int
+  durationDays   Int
+  isActive       Boolean @default(true)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                    String             @id @default(uuid()) @db.Uuid
+  userId                String             @db.Uuid
+  planId                String             @db.Uuid
+  status                SubscriptionStatus @default(PENDING)
+  currentPeriodStart    DateTime?          @db.Timestamptz(6)
+  currentPeriodEnd      DateTime?          @db.Timestamptz(6)
+  cancelledAt           DateTime?          @db.Timestamptz(6)
+  externalSubscriptionId String?           @unique
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  user     User      @relation(fields: [userId], references: [id])
+  plan     Plan      @relation(fields: [planId], references: [id])
+  payments Payment[]
+
+  @@index([userId, status])
+  @@index([currentPeriodEnd])
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  userId            String        @db.Uuid
+  subscriptionId    String?       @db.Uuid
+  amountPaise       Int
+  currency          String        @default("INR")
+  status            PaymentStatus @default(PENDING)
+  paymentProvider   String
+  providerPaymentId String?       @unique
+  idempotencyKey    String        @unique
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  user         User          @relation(fields: [userId], references: [id])
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id])
+
+  @@index([userId, status])
+}
+
+model WebhookEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  provider    String
+  eventId     String
+  eventType   String
+  payload     Json
+  processedAt DateTime? @db.Timestamptz(6)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([provider, eventId])
+  @@index([processedAt])
+}
+
+model Wallet {
+  id        String @id @default(uuid()) @db.Uuid
+  userId    String @unique @db.Uuid
+  balance   Int    @default(0)
+  version   Int    @default(0)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  user         User                 @relation(fields: [userId], references: [id])
+  transactions CreditTransaction[]
+  reservations CreditReservation[]
+}
+
+model CreditTransaction {
+  id             String                @id @default(uuid()) @db.Uuid
+  walletId       String                @db.Uuid
+  reservationId  String?               @db.Uuid
+  type           CreditTransactionType
+  amount         Int
+  balanceAfter   Int
+  idempotencyKey String                @unique
+  description    String?
+  metadata       Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  wallet      Wallet             @relation(fields: [walletId], references: [id])
+  reservation CreditReservation? @relation(fields: [reservationId], references: [id])
+
+  @@index([walletId, createdAt])
+}
+
+model CreditReservation {
+  id             String            @id @default(uuid()) @db.Uuid
+  walletId       String            @db.Uuid
+  amount         Int
+  status         ReservationStatus @default(RESERVED)
+  idempotencyKey String            @unique
+  expiresAt      DateTime          @db.Timestamptz(6)
+  settledAt      DateTime?         @db.Timestamptz(6)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  wallet       Wallet              @relation(fields: [walletId], references: [id])
+  transactions CreditTransaction[]
+  usage        UsageRecord?
+
+  @@index([walletId, status])
+  @@index([status, expiresAt])
+}
+
+model Provider {
+  id        String  @id @default(uuid()) @db.Uuid
+  slug      String  @unique
+  name      String
+  isActive  Boolean @default(true)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  models ProviderModel[]
+}
+
+model ProviderModel {
+  id                       String  @id @default(uuid()) @db.Uuid
+  providerId               String  @db.Uuid
+  modelKey                 String
+  displayName              String
+  inputPricePerMillionMicrosUsd  BigInt
+  outputPricePerMillionMicrosUsd BigInt
+  pricingVersion           Int     @default(1)
+  contextWindow            Int?
+  supportsStreaming        Boolean @default(true)
+  isActive                 Boolean @default(true)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  provider     Provider      @relation(fields: [providerId], references: [id])
+  messages     Message[]
+  usageRecords UsageRecord[]
+
+  @@unique([providerId, modelKey])
+  @@index([isActive])
+}
+
+model Conversation {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  title     String?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  user     User      @relation(fields: [userId], references: [id])
+  messages Message[]
+  usageRecords UsageRecord[]
+  @@index([userId, updatedAt])
+}
+
+model Message {
+  id             String      @id @default(uuid()) @db.Uuid
+  conversationId String      @db.Uuid
+  modelId        String?     @db.Uuid
+  role           MessageRole
+  content        String      @db.Text
+  createdAt      DateTime    @default(now()) @db.Timestamptz(6)
+
+  conversation Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  model        ProviderModel? @relation(fields: [modelId], references: [id], onDelete: SetNull)
+  usage        UsageRecord?
+
+  @@index([conversationId, createdAt])
+}
+
+model UsageRecord {
+  id                 String      @id @default(uuid()) @db.Uuid
+  userId             String      @db.Uuid
+  conversationId     String      @db.Uuid
+  messageId          String?     @unique @db.Uuid
+  providerModelId    String      @db.Uuid
+  reservationId      String?     @unique @db.Uuid
+  requestId          String      @unique
+  inputTokens        Int         @default(0)
+  outputTokens       Int         @default(0)
+  providerCostMicrosUsd BigInt   @default(0)
+  creditsCharged     Int         @default(0)
+  latencyMs          Int?
+  status             UsageStatus
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user         User             @relation(fields: [userId], references: [id])
+  conversation Conversation    @relation(fields: [conversationId], references: [id])
+  message      Message?         @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  providerModel ProviderModel   @relation(fields: [providerModelId], references: [id])
+  reservation  CreditReservation? @relation(fields: [reservationId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([providerModelId, createdAt])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String
+  targetType  String
+  targetId    String?
+  metadata    Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  actor User? @relation("ActorAuditLogs", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, createdAt])
+  @@index([targetType, targetId])
+}

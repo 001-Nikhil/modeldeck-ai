@@ -1,0 +1,22 @@
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: modeldeck-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: modeldeck
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: modeldeck
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - modeldeck_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U modeldeck -d modeldeck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  modeldeck_postgres_data:
